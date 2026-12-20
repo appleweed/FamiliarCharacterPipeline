@@ -7,7 +7,7 @@ matching surfaces, the body's own head is cut away, the head's neck skin is draw
 the body's colour is brought to the head's at the join, and the head is skinned: face rigid on the Head bone, neck
 taking the body's weights.
 """
-import bpy, sys, os, json
+import bpy, bmesh, sys, os, json
 import numpy as np
 from mathutils import Vector
 from mathutils.kdtree import KDTree
@@ -46,7 +46,7 @@ idx = np.where(keep)[0]
 # The head's own mesh had a bust; its skin below the base of the neck would lie over the shoulders like a collar. Leave it out.
 # Heights are measured along the neck (from the Neck joint toward the Head joint), not straight up: a neck leans, and a level cut across a leaning neck is a slanted one.
 NK = jt['Neck'].astype(float); AX = jt['Head'] - jt['Neck']; NL = float(np.linalg.norm(AX)); AX = AX / NL; along = lambda P: (np.asarray(P) - NK) @ AX
-a_trim, a_full, a_top, a_cut = 0.22 * NL, 0.5 * NL, 0.92 * NL, 0.30 * NL   # the body ends just above the ring: left longer under the head's skin, it casts a shadow through it in the app
+a_trim, a_full, a_top, a_cut = 0.22 * NL, 0.5 * NL, 0.92 * NL, 0.30 * NL   # a_trim is the seam: the body ends there and the head's skin begins
 idx = idx[~(ext[F[idx]].all(1) & (along(V0[F[idx]]).max(1) < a_trim))]; Fk = F[idx]
 used = np.zeros(len(V), bool); used[np.unique(Fk)] = True
 edges = {}
@@ -66,15 +66,72 @@ def fade(i):
 
 rep['join'] = {'ring_vertices': int(len(ring)), 'neck_length': round(NL, 4), 'neck_lean_deg': round(float(np.degrees(np.arccos(AX[2]))), 1), 'trim_full_top_cut_along_neck': [round(x, 4) for x in (a_trim, a_full, a_top, a_cut)]}
 dg = bpy.context.evaluated_depsgraph_get(); bvh = BVHTree.FromObject(body, dg)
+# The seam. Head and body must not overlap at the join: two layers of skin show their edge, and in the app the under layer
+# shadows the upper one. So the body is cut by a flat plane across the neck at the ring's level, and the head's ring is put
+# exactly on that cut, vertex for vertex: the two meshes then share one edge, like the two sides of a texture seam.
+def seam_loop(bm_):
+    """Cut the body across the neck at the ring's level, drop what is above, and return the cut's vertices in order round the neck."""
+    bmesh.ops.bisect_plane(bm_, geom=bm_.verts[:] + bm_.edges[:] + bm_.faces[:], dist=1e-7, plane_co=Vector(NK + a_trim * AX), plane_no=Vector(AX), clear_outer=True)
+    adj = {}
+    for e in bm_.edges:
+        if e.is_boundary and all(abs(along(v.co) - a_trim) < 1e-4 for v in e.verts):
+            x, y = e.verts; adj.setdefault(x, []).append(y); adj.setdefault(y, []).append(x)
+    loops, seen = [], set()
+    for start in adj:
+        if start in seen: continue
+        lp, prev = [start], None; seen.add(start)
+        while True:
+            nx = [v for v in adj[lp[-1]] if v is not prev and v not in seen]
+            if not nx: break
+            prev = lp[-1]; lp.append(nx[0]); seen.add(nx[0])
+        loops.append(lp)
+    return max(loops, key=lambda lp: sum((lp[i].co - lp[i - 1].co).length for i in range(len(lp))))   # the neck, not a stray strand of hair cut by the same plane
+def on_loop(P, L):
+    """For each point, the nearest place on the closed line L: segment, fraction along it, the point there."""
+    d = np.roll(L, -1, 0) - L; f = np.clip(((P[:, None, :] - L[None]) * d[None]).sum(2) / np.maximum((d * d).sum(1), 1e-18), 0, 1)
+    C = L[None] + f[:, :, None] * d[None]; s_ = np.linalg.norm(C - P[:, None, :], axis=2).argmin(1); r_ = np.arange(len(P)); return s_, f[r_, s_], C[r_, s_]
+bmt = bmesh.new(); bmt.from_mesh(body.data); SL = np.array([v.co[:] for v in seam_loop(bmt)], dtype=np.float64); bmt.free()
+seg_len = np.linalg.norm(np.roll(SL, -1, 0) - SL, axis=1); cum = np.concatenate([[0.0], np.cumsum(seg_len)]); LT = float(cum[-1])
+# The ring's vertices in order round the neck, so they keep that order along the cut (two that swapped would fold the skin).
+radj = {}
+for (x, y), c in edges.items():
+    if c == 1 and x in ring_set and y in ring_set: radj.setdefault(x, []).append(y); radj.setdefault(y, []).append(x)
+rorder, rseen = [int(ring[0])], {int(ring[0])}
+while True:
+    nx = [v for v in radj.get(rorder[-1], []) if v not in rseen]
+    if not nx: break
+    rorder.append(int(nx[0])); rseen.add(int(nx[0]))
+one_loop = len(rorder) == len(ring) and rorder[0] in radj.get(rorder[-1], [])
+rorder += [int(v) for v in ring if int(v) not in rseen]
+slid = np.array([V0[i] + (a_trim - A0[i]) * AX for i in rorder])
+# Each ring vertex goes straight in or out from the neck's axis to the cut. (The nearest place on the cut bunches vertices up
+# beside the neck's tendons, where the cut turns inward, and the skin above folds.)
+E1 = BD; E2 = np.cross(AX, E1); C0 = NK + a_trim * AX; flat = lambda P: np.stack([(P - C0) @ E1, (P - C0) @ E2], 1)
+S2, L2 = flat(slid), flat(SL); L2b = np.roll(L2, -1, 0); tpar = np.zeros(len(slid)); cr = lambda a_, b_: a_[..., 0] * b_[..., 1] - a_[..., 1] * b_[..., 0]
+for n_, q in enumerate(S2):
+    d_ = q / max(np.linalg.norm(q), 1e-12); den = cr(L2b - L2, d_[None]); den = np.where(np.abs(den) < 1e-15, 1e-15, den); f_ = -cr(L2, d_[None]) / den
+    X = L2 + f_[:, None] * (L2b - L2); ok = (f_ >= 0) & (f_ <= 1) & (X @ d_ > 0)
+    if ok.any(): k_ = np.where(ok)[0][np.linalg.norm(X[ok] - q, axis=1).argmin()]; tpar[n_] = cum[k_] + f_[k_] * seg_len[k_]
+    else: sg1, fc1, _ = on_loop(slid[n_:n_ + 1], SL); tpar[n_] = cum[sg1[0]] + fc1[0] * seg_len[sg1[0]]
+if one_loop:
+    # Then spread them along the cut as they are spread round the ring: the same order and the same proportions, turned so they
+    # sit as near as can be to straight in or out. Spaced evenly, no stretch of the cut is left without a ring vertex, so the
+    # body's own cut vertices move only a millimetre or so when they are folded into the ring's.
+    step = np.diff(np.concatenate([tpar, tpar[:1]])); sign = 1.0 if np.median(((step + LT / 2) % LT) - LT / 2) > 0 else -1.0
+    rl = np.linalg.norm(np.roll(slid, -1, 0) - slid, axis=1); sr = np.concatenate([[0.0], np.cumsum(rl[:-1])]) / rl.sum() * LT
+    off = (tpar - sign * sr) * (2 * np.pi / LT); t0 = np.arctan2(np.sin(off).mean(), np.cos(off).mean()) * LT / (2 * np.pi)
+    tpar = (t0 + sign * sr) % LT
+sg = np.clip(np.searchsorted(cum, tpar, 'right') - 1, 0, len(SL) - 1); fc = (tpar - cum[sg]) / np.maximum(seg_len[sg], 1e-12)
+SEAM = (SL[sg] + fc[:, None] * (np.roll(SL, -1, 0) - SL)[sg]).astype(np.float32).astype(np.float64)        # as the files will store them, so both meshes hold the very same numbers
+seam_of = {i: n_ for n_, i in enumerate(rorder)}
+rep['join']['seam'] = {'cut_vertices': int(len(SL)), 'cut_length_mm': round(LT * 1000, 1), 'ring_is_one_loop': bool(one_loop), 'ring_moved_mm_max': round(float(np.linalg.norm(SEAM - slid, axis=1).max()) * 1000, 2)}
 move = np.zeros_like(V0); zone = np.where(ext & used & (A0 < TOP))[0]; hitN = np.zeros_like(V0)
 back = V0[:, 1] > np.median(V0[ext & used, 1])
 for i in zone:
-    base = V0[i] + (a_trim - A0[i]) * AX if i in ring_set else V0[i]      # the ring's vertices are slid to one level, so the edge is a clean line
-    hit = bvh.find_nearest(Vector(base))
+    hit = bvh.find_nearest(Vector(SEAM[seam_of[i]] if i in ring_set else V0[i]))
     if hit[0] is None: continue
     k = fade(i); zk[i] = k; hitN[i] = hit[1]
-    lift = 0.0006 * float(np.clip((A0[i] - a_trim) / 0.004, 0, 1))             # the ring itself lies exactly on the body: an edge standing proud shows as a line
-    move[i] = k * (np.array(hit[0]) + lift * np.array(hit[1]) - V0[i])
+    move[i] = SEAM[seam_of[i]] - V0[i] if i in ring_set else k * (np.array(hit[0]) - V0[i])    # the ring goes onto the cut itself; the skin above it onto where the body's surface was
 # The inside of the mouth and throat must not follow: only exterior skin moves. Smooth the pull so it leaves no step.
 nb = [[] for _ in range(len(V0))]
 for f in Fk:
@@ -86,6 +143,7 @@ for _ in range(10):
         m2[i] = 0.5 * move[i] + 0.5 * np.mean(move[nb[i]], axis=0)
     move = m2
 V1 = V0 + move
+for i in ring_set: V1[i] = SEAM[seam_of[i]]
 # Teeth sit a little deeper than the fit puts them (--teeth-back mm): with lips this full, the upper front teeth otherwise
 # show over the lower lip in a pucker. Both rows move together so the bite is kept.
 if '--teeth-back' in a:
@@ -262,25 +320,60 @@ bsdf = next(n for n in bmat.node_tree.nodes if n.type == 'BSDF_PRINCIPLED')
 for sock in ('Metallic', 'Roughness', 'Normal'):
     for l in list(bsdf.inputs[sock].links): bmat.node_tree.links.remove(l)
 bsdf.inputs['Metallic'].default_value = 0.0; bsdf.inputs['Roughness'].default_value = 0.6; bmat.name = 'body'
-import bmesh
 bm = bmesh.new(); bm.from_mesh(body.data)
-# The body goes wherever the head's skin covers it (left under the skin it casts a shadow through it in the app, which shows
-# the join as a line), and stays wherever that skin's uneven lower edge does not reach (cut level with it, holes open up).
-hb = BVHTree.FromPolygons([Vector(p_) for p_ in V1], [tuple(int(x) for x in f_) for f_ in Fk if ext[f_].all()]); a_all = 0.36 * NL
-def covered(v):
-    for sgn in (1.0, -1.0):
-        hit = hb.ray_cast(v.co - v.normal * sgn * 0.0005, v.normal * sgn, 0.008)
-        if hit[0] is not None: return True
+# Cut the body at the seam (the same cut as measured above), then give its new edge a vertex at each of the ring's places and
+# fold its own cut vertices into those: the body's edge is then the head's ring exactly, with nothing of the body above it.
+n_body = len(bm.verts); lp = seam_loop(bm); sg2, fc2, _ = on_loop(SEAM, np.array([v.co[:] for v in lp], dtype=np.float64)); by_seg = {}
+for j in range(len(SEAM)): by_seg.setdefault(int(sg2[j]), []).append((float(fc2[j]), j))
+seam_v = [None] * len(SEAM)
+for s_, lst in by_seg.items():
+    cur, vb, f_cur = lp[s_], lp[(s_ + 1) % len(lp)], 0.0
+    for f_, j in sorted(lst):
+        rel = min(max((f_ - f_cur) / max(1 - f_cur, 1e-12), 1e-5), 1 - 1e-5)
+        _, nv = bmesh.utils.edge_split(bm.edges.get((cur, vb)), cur, rel); nv.co = Vector(SEAM[j]); seam_v[j] = nv; cur, f_cur = nv, f_
+# Fold each of the body's own cut vertices into the ring vertex beside it. Where that would turn a triangle over (a sliver
+# left by the cut), try the ring vertex on its other side; failing both, it stays, slid onto the straight edge between them.
+bm.normal_update(); seq = []
+for s_ in range(len(lp)): seq += [('o', lp[s_])] + [('r', j) for _, j in sorted(by_seg.get(s_, []))]
+was = {f: f.normal.copy() for v in lp for f in v.link_faces}; dl = bm.verts.layers.deform.verify(); tmap, held = {}, []
+def turned(v):
+    for f in v.link_faces:
+        f.normal_update()
+        if f.calc_area() > 1e-11 and f in was and f.normal.dot(was[f]) < 0.1: return True
     return False
-cov = {v for v in bm.verts if along(v.co) > a_trim + 0.003 and covered(v)}
-for _ in range(2): cov = {v for v in cov if all(e.other_vert(v) in cov or along(e.other_vert(v).co) > a_trim + 0.003 for e in v.link_edges)}   # keep a covered rim two vertices wide, so no hole can open at the edge
-gone = [v for v in bm.verts if along(v.co) > a_all or v in cov]; bmesh.ops.delete(bm, geom=gone, context='VERTS')
-for v in bm.verts:
-    av = along(v.co)
-    if av > a_trim + 0.001 and (Vector(v.co) - Vector(NK)).length < 3 * NL:      # only what the head's skin covers sinks: a dip below the ring would show as a groove
-        k = min(1.0, (av - (a_trim + 0.001)) / 0.006); v.co -= v.normal * 0.0025 * k
+for n_, (kind, v) in enumerate(seq):
+    if kind != 'o': continue
+    lo = next(seq[(n_ - k_) % len(seq)][1] for k_ in range(1, len(seq)) if seq[(n_ - k_) % len(seq)][0] == 'r')
+    hi = next(seq[(n_ + k_) % len(seq)][1] for k_ in range(1, len(seq)) if seq[(n_ + k_) % len(seq)][0] == 'r')
+    old = v.co.copy(); done = False
+    for j in sorted((lo, hi), key=lambda j: (Vector(SEAM[j]) - old).length):
+        v.co = Vector(SEAM[j])
+        if not turned(v): tmap[v] = seam_v[j]; done = True; break
+    if done: continue
+    A_, B_ = Vector(SEAM[lo]), Vector(SEAM[hi]); t_ = min(max((old - A_).dot(B_ - A_) / max((B_ - A_).length_squared, 1e-18), 0.05), 0.95); v.co = A_.lerp(B_, t_)
+    wl, wh = dict(seam_v[lo][dl].items()), dict(seam_v[hi][dl].items()); v[dl].clear()
+    for g_ in set(wl) | set(wh): v[dl][g_] = (1 - t_) * wl.get(g_, 0.0) + t_ * wh.get(g_, 0.0)       # between its neighbours' weights, so it stays on their edge when posed
+    held.append((v, lo, hi, t_))
+bmesh.ops.weld_verts(bm, targetmap=tmap)
+bm.verts.index_update(); seam_bi = [v.index for v in seam_v]; held_i = [(v.index, lo, hi, t_) for v, lo, hi, t_ in held]
 bm.to_mesh(body.data); bm.free(); body.data.update()
-rep['body'] = {'vertices_cut': len(gone), 'vertices_left': len(body.data.vertices)}
+# The same light on both sides of the seam: the body's edge keeps the normals the uncut body had there (PN, read before the cut).
+def body_normal(q):
+    h_ = bvh.find_nearest(Vector(q))
+    if h_[2] is None: return None
+    a_, b_, c_ = PV[h_[2]]; v0, v1, v2 = b_ - a_, c_ - a_, np.array(h_[0][:]) - a_; d00, d01, d11, d20, d21 = v0 @ v0, v0 @ v1, v1 @ v1, v2 @ v0, v2 @ v1; den = d00 * d11 - d01 * d01
+    if abs(den) < 1e-18: return np.array(h_[1][:])
+    bv_ = (d11 * d20 - d01 * d21) / den; bw_ = (d00 * d21 - d01 * d20) / den; bc = np.clip([1 - bv_ - bw_, bv_, bw_], 0, 1); n_ = bc @ PN[h_[2]]; return n_ / max(np.linalg.norm(n_), 1e-9)
+SEAM_N = np.array([body_normal(q) for q in SEAM]); bnrm = np.array([v.normal[:] for v in body.data.vertices]); bnrm[seam_bi] = SEAM_N
+for bi_, lo, hi, t_ in held_i: n_ = (1 - t_) * SEAM_N[lo] + t_ * SEAM_N[hi]; bnrm[bi_] = n_ / max(np.linalg.norm(n_), 1e-9)
+body.data.normals_split_custom_set_from_vertices(bnrm.tolist())
+# And the same weights: the ring takes the weights the body's edge has, so the two cannot part when posed.
+gi = {g.index: g.name for g in body.vertex_groups}
+for j, i in enumerate(rorder): weights[i] = {gi[g.group]: g.weight for g in body.data.vertices[seam_bi[j]].groups if g.weight > 1e-4}
+gone = n_body - len(body.data.vertices) + len(SEAM)
+rep['join']['seam']['body_cut_vertices_kept_on_the_edge'] = len(held_i)
+rep['join']['seam']['gap_between_meshes_mm_max'] = round(float(np.abs(np.array([body.data.vertices[b_].co[:] for b_ in seam_bi]) - SEAM).max()) * 1000, 4)
+rep['body'] = {'vertices_cut': int(gone), 'vertices_left': len(body.data.vertices)}
 
 # ---- 5. Build the head object, skin it, export.
 me = bpy.data.meshes.new('Head'); me.from_pydata(V1.tolist(), [], Fk.tolist()); me.update(); ob = bpy.data.objects.new('Head', me); bpy.context.scene.collection.objects.link(ob)
@@ -311,17 +404,10 @@ for i, mix in enumerate(weights):
 bm = bmesh.new(); bm.from_mesh(me); bmesh.ops.delete(bm, geom=[v for v in bm.verts if not v.link_faces], context='VERTS'); bm.to_mesh(me); bm.free()
 # Shade the head's neck as the body is shaded where it lies on it, or the join shows as a change of light.
 me.update(); remap = np.cumsum(used) - 1; own = np.array([v.normal[:] for v in me.vertices]); cn = own.copy()
-# The body's smooth normal at the nearest point, from its vertex normals: the nearest face's own normal is flat and uneven
-# from face to face, which lit the join differently from the body beside it.
-def body_normal(q):
-    h_ = bvh.find_nearest(Vector(q))
-    if h_[2] is None: return None
-    a_, b_, c_ = PV[h_[2]]; v0, v1, v2 = b_ - a_, c_ - a_, np.array(h_[0][:]) - a_; d00, d01, d11, d20, d21 = v0 @ v0, v0 @ v1, v1 @ v1, v2 @ v0, v2 @ v1; den = d00 * d11 - d01 * d01
-    if abs(den) < 1e-18: return np.array(h_[1][:])
-    bv_ = (d11 * d20 - d01 * d21) / den; bw_ = (d00 * d21 - d01 * d20) / den; bc = np.clip([1 - bv_ - bw_, bv_, bw_], 0, 1); n_ = bc @ PN[h_[2]]; return n_ / max(np.linalg.norm(n_), 1e-9)
 for i in np.where(used & (zk > 0))[0]:
     bn_ = body_normal(V1[i]); bn_ = hitN[i] if bn_ is None else bn_
     j = remap[i]; kq = min(1.0, zk[i] * 1.5); n_ = (1 - kq) * own[j] + kq * bn_; cn[j] = n_ / max(np.linalg.norm(n_), 1e-9)
+for i in ring_set: cn[remap[i]] = SEAM_N[seam_of[i]]
 me.normals_split_custom_set_from_vertices(cn.tolist())
 ob.parent = rig; md = ob.modifiers.new('Armature', 'ARMATURE'); md.object = rig
 bpy.ops.object.select_all(action='SELECT')

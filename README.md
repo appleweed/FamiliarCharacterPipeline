@@ -260,7 +260,7 @@ character: `expression_strength` 1.4, `lip_sync_softness` 1.4, `mouth_size` 0.75
 
 ## Known limits
 
-- A faint line can show round the neck where head and body meet. A collar, scarf or necklace hides it.
+- Above the join the neck can be a slightly different tone from the body, since it is painted from the head's own model.
 - Fingers do not move. Shoulders can look stiff in the walk.
 - Hair, lashes and jewellery in the concept image become flat texture on the skin.
 - Very large cartoon eyes show a slight polygon edge at the lids.
