@@ -1,0 +1,7 @@
+# Installed into the pipeline's own environment, after GNM itself (see README.md, "Set up").
+scipy
+trimesh
+pygltflib
+pillow
+opencv-python
+huggingface-hub

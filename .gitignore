@@ -1,0 +1,9 @@
+# Fetched or made on your machine: never commit.
+GNM/
+.venv/
+cache/
+work/
+out/
+dist/
+__pycache__/
+*.blend1
