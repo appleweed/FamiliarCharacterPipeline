@@ -161,7 +161,7 @@ PY scripts/shape_sheet.py out/<name>/tex/<name>_gnm.glb out/<name>/shapes
 ```
 
 It finds Blender by itself; pass `--blender <path>` if it cannot. It writes `shapes_sheet.jpg`: the rest face, each of the
-52 shapes at full strength, then 17 combinations (expressions and the mouth mixes of speech), each from the front and
+52 shapes at full strength, then 19 combinations (expressions and the mouth mixes of speech), each from the front and
 from three-quarters. Red labels mark a shape that is missing or moves nothing.
 
 Agent: look at the sheet yourself first, then show it to the person and wait for a yes. Check in particular:
@@ -185,6 +185,18 @@ BLENDER -b --factory-startup --python scripts/render_glb.py -- <abs head .glb> <
 
 Result: one rigged character, `out/<name>/char/<name>.glb`. Do this only after the gate above.
 
+**Or use a set body (free, no generation).** `make_body.py` builds a rigged body from MakeHuman's base mesh (CC0), which
+it reads from the MPFB extension in Blender (see step 2b for installing it). It has 52 bones with Mixamo's names, fingers
+included, and MakeHuman's own weights, so every character built this way shares one skeleton. Then skip steps 1, 2 and 2b.
+
+```
+BLENDER -b --factory-startup --python scripts/make_body.py -- <abs>/work/<name>/body_rig.blend <abs>/work/<name>/joints.json --gender female --build slender --height 1.62 --skin 0.86,0.76,0.75
+```
+
+`--gender female|male`, `--build slender|normal|heavy`, `--age child|young|old`, `--skin r,g,b` (one flat colour; take it
+from the head's neck). The body is bare, so by default a plain dark bodysuit is painted into its texture (`--suit r,g,b`
+to change the colour, `--suit none` for none). Only the slender young female has been tried so far.
+
 **1. Generate the body (Meshy, costs credits, ask first).** One image-to-3D model from the full-body A-pose image, with
 Meshy's A-pose option on, textured, as GLB. Put it at `work/<name>/body_dl/model.glb`.
 
@@ -196,7 +208,20 @@ BLENDER -b --factory-startup --python scripts/rig_body.py -- <abs>/work/<name>/b
 ```
 
 `rig_body.py` measures the joints from the body's shape and builds a 24-bone skeleton with Mixamo's bone names. It needs
-a clear A-pose: arms away from the body, legs apart. There are no finger bones.
+a clear A-pose: arms away from the body, legs apart. There are no finger bones yet: the next step adds them.
+
+**2b. Hands with fingers (optional, recommended).** Generated bodies have mitten hands: the fingers are one lump. This
+step replaces both hands with modelled ones that have separate fingers, 30 finger bones and weights, joined at the forearm
+with no visible line. The hands come from MakeHuman's base mesh (CC0), read from the MPFB extension for Blender, which the
+user installs once: Blender > Edit > Preferences > Get Extensions > search "MPFB" > Install. Ask the user to do that.
+
+```
+BLENDER -b --factory-startup --python scripts/graft_hands.py -- <abs>/work/<name>/body_rig.blend <abs>/work/<name>/joints.json <abs>/work/<name>/body_rig_hands.blend --report <abs>/work/<name>/hands_report.json
+```
+
+Then give `body_rig_hands.blend` to the join step in place of `body_rig.blend`. In the report, `thumb_forward` should be
+near 1 and `wrist_width_new_over_old` between about 0.8 and 1.3. `--thumb-in <degrees>` (default 24) sets how far the thumb
+is brought in toward the hand. The new hands are plain skin colour, taken from the body at the wrist and from the old hand.
 
 **3. Join, then fix the shading data.** Always run the second command after the first.
 
@@ -206,8 +231,10 @@ PY scripts/fix_morph_normals.py out/<name>/char/<name>.glb out/<name>/char/<name
 ```
 
 Teeth options for `assemble_character.py`, if teeth show over the lower lip in the puckered mouth shapes:
-`--teeth-back 5` (mm), `--teeth-narrow 0.85` (width of the arch), `--teeth-apart 3` (mm between the rows). Those three
-values worked on our test character.
+`--teeth-back 5` (mm), `--teeth-narrow 0.85` (width of the arch), `--teeth-apart 3` (mm between the rows). The teeth stay
+where they are at rest and in a smile; the puckering shapes draw them back by these amounts. Those three values worked on
+our test character. The join also closes any small gap between the lips at rest and shades the teeth, gums and tongue
+darker toward the back of the mouth.
 
 **4. GATE: stills of the whole character.**
 
@@ -261,11 +288,10 @@ character: `expression_strength` 1.4, `lip_sync_softness` 1.4, `mouth_size` 0.75
 ## Known limits
 
 - Above the join the neck can be a slightly different tone from the body, since it is painted from the head's own model.
-- Fingers do not move. Shoulders can look stiff in the walk.
+- Without the hands step, fingers do not move. With it, the hands are one plain skin colour (no nails or creases painted). Shoulders can look stiff in the walk.
 - Hair, lashes and jewellery in the concept image become flat texture on the skin.
 - Very large cartoon eyes show a slight polygon edge at the lids.
 - Faces with almost no jaw below the mouth are built without teeth.
-- The ends of the tooth rows can show at the mouth corners in a wide open smile.
 - Mac is untested.
 
 ## The scripts
@@ -285,6 +311,8 @@ character: `expression_strength` 1.4, `lip_sync_softness` 1.4, `mouth_size` 0.75
 | `shape_sheet.py` | Python, starts Blender | The review sheet and comparisons |
 | `render_glb.py`, `render_fitted.py`, `render_character.py` | Blender | Check pictures |
 | `rig_body.py` | Blender | Skeleton and skinning for a generated A-pose body |
+| `make_body.py` | Blender | Builds a rigged set body (sex, build, age, height) from MakeHuman's base mesh |
+| `graft_hands.py` | Blender | Replaces mitten hands with modelled ones that have fingers and finger bones |
 | `assemble_character.py` | Blender | Joins head and body into one character |
 | `fix_morph_normals.py` | Python | Repairs shading data after the join |
 | `export_original.py`, `export_parts.py`, `transfer_to_original.py`, `apply_shapes.py` | mixed | Shapes onto a model's own mesh |

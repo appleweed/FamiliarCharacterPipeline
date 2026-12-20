@@ -49,6 +49,8 @@ COMBOS = [
     ('mm (pressed)', {**both('mouthPress', 0.8), 'mouthRollLower': 0.3, 'mouthRollUpper': 0.3}),
     ('th (tongue)', {'jawOpen': 0.25, 'tongueOut': 0.5}),
     ('talk mix', {'jawOpen': 0.4, 'mouthFunnel': 0.4, **both('mouthSmile', 0.5)}),
+    ('smile, light pucker', {'jawOpen': 0.15, 'mouthPucker': 0.4, **both('mouthSmile', 0.5)}),
+    ('light pucker', {'jawOpen': 0.1, 'mouthPucker': 0.35}),
 ]
 def tile_of(label): return 'c_' + ''.join(ch if ch.isalnum() else '_' for ch in label)
 

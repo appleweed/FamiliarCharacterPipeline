@@ -58,7 +58,10 @@ ring_set = set(ring.tolist()); zk = np.zeros(len(V0)); A0 = along(V0)
 # At the front the chin is close above the neck, so the blend must end below it. At the back there is no such limit, and the
 # back of the head's own neck is thicker than the body's: there the blend runs much higher, so the two meet without a step.
 BD = np.array([0.0, 1.0, 0.0]); BD = BD - (BD @ AX) * AX; BD /= np.linalg.norm(BD); NR = 0.5 * J['neck_width']
-bf = np.clip(((V0 - NK) - np.outer(A0, AX)) @ BD / NR, 0, 1); bf = bf * bf * (3 - 2 * bf)
+# The sides get a share of that height too. With the blend as short there as at the front, a head whose neck is slimmer than
+# the body's narrows to its own width in a centimetre or two, and that shows as a fold on each side of the neck, deeper on
+# the side the head tilts to.
+bf = np.clip((((V0 - NK) - np.outer(A0, AX)) @ BD / NR + 0.5) / 1.5, 0, 1); bf = bf * bf * (3 - 2 * bf)
 TOP = a_top + bf * 1.1 * NL; FULL = a_full + bf * 0.2 * NL
 def fade(i):
     k = float(np.clip((TOP[i] - A0[i]) / (TOP[i] - FULL[i]), 0, 1)); return k * k * (3 - 2 * k)
@@ -144,21 +147,44 @@ for _ in range(10):
     move = m2
 V1 = V0 + move
 for i in ring_set: V1[i] = SEAM[seam_of[i]]
-# Teeth sit a little deeper than the fit puts them (--teeth-back mm): with lips this full, the upper front teeth otherwise
-# show over the lower lip in a pucker. Both rows move together so the bite is kept.
+# Teeth and puckered lips. With full lips the upper front teeth show over the lower lip when the mouth puckers, and the ends
+# of the rows pass through the lips. Moving the teeth for good cured that but hid them in a smile, where they should show,
+# and left only the ends of the rows in view at the mouth corners. So the teeth stay where the fit put them and are drawn
+# back, apart and narrower by the puckering shapes themselves (--teeth-back mm, --teeth-apart mm, --teeth-narrow factor),
+# twice over at full strength so that half a pucker, as in speech, already clears the lip. The tongue has no such shape to
+# ride on and came out through the lower lip, so it does sit back and down for good.
+fwd = R @ np.array([0.0, -1.0, 0.0]); up = R @ np.array([0.0, 0.0, 1.0]); side = R @ np.array([1.0, 0.0, 0.0])
+UT, LT_, TG = (w[k_].astype(bool) for k_ in ('group_upper_teeth_and_gums', 'group_lower_teeth_and_gums', 'group_tongue')); tm = UT | LT_
 if '--teeth-back' in a:
-    tb = float(a[a.index('--teeth-back') + 1]) / 1000.0; fwd = R @ np.array([0.0, -1.0, 0.0])
-    tm = w['group_upper_teeth_and_gums'].astype(bool) | w['group_lower_teeth_and_gums'].astype(bool)
-    V1[tm] -= fwd * tb; rep['teeth_moved_back_mm'] = tb * 1000
-    tg = w['group_tongue'].astype(bool); V1[tg] -= fwd * (tb + 0.002)                # the tongue goes back with the teeth, and a little more: left behind, it came out through the lower lip
-    if '--teeth-apart' in a:                                     # lower row down, upper row up: less tooth over the lip line
-        ap = float(a[a.index('--teeth-apart') + 1]) / 1000.0; up = R @ np.array([0.0, 0.0, 1.0])
-        V1[w['group_lower_teeth_and_gums'].astype(bool)] -= up * ap; V1[w['group_tongue'].astype(bool)] -= up * ap; V1[w['group_upper_teeth_and_gums'].astype(bool)] += up * ap; rep['teeth_apart_mm'] = ap * 1000
-    if '--teeth-narrow' in a:                                    # a narrower arch, for a small mouth: the ends of the rows otherwise pass through the lips in a pucker
-        k_ = float(a[a.index('--teeth-narrow') + 1]); side = R @ np.array([1.0, 0.0, 0.0]); c_ = V1[tm].mean(0)
-        dx = (V1[tm] - c_) @ side; V1[tm] -= np.outer(dx * (1 - k_), side)
-        for an in OFF: OFF[an][tm] -= np.outer((OFF[an][tm] @ side) * (1 - k_), side)
-        rep['teeth_narrowed_to'] = k_
+    tb = float(a[a.index('--teeth-back') + 1]) / 1000.0; ap = float(a[a.index('--teeth-apart') + 1]) / 1000.0 if '--teeth-apart' in a else 0.0
+    k_ = float(a[a.index('--teeth-narrow') + 1]) if '--teeth-narrow' in a else 1.0
+    V1[TG] -= fwd * (tb + 0.002) + up * ap
+    pull = np.zeros_like(V1); pull[tm] -= fwd * tb; pull[LT_] -= up * 2 * ap; pull[UT] += up * ap   # the lower row twice as far: funnelled lips turn the lower lip out and leave it standing in view
+    pull[tm] -= np.outer(((V1[tm] - V1[tm].mean(0)) @ side) * (1 - k_), side)
+    for an in ('mouthPucker', 'mouthFunnel'):
+        if an in OFF: OFF[an] = OFF[an] + 2.0 * pull
+    rep['teeth'] = {'in_pucker_and_funnel_back_mm': tb * 2000, 'apart_mm': ap * 2000, 'narrowed_to': round(1 - 2 * (1 - k_), 2), 'tongue_back_mm': (tb + 0.002) * 1000, 'tongue_down_mm': ap * 1000}
+# The lips at rest. A fitted mouth often rests a hair open, and the teeth behind show through as a thin white line. Close
+# the gap: across the mouth, the skin above the lip line comes down and the skin below comes up, each by three quarters of
+# the gap there (so they press together a little), fading out a few millimetres from the line. Shapes are unchanged: they move the lips from this new rest.
+LIPU, LIPL = w['group_upper_lip'].astype(bool) & used, w['group_lower_lip'].astype(bool) & used
+if LIPU.any() and LIPL.any():
+    c_ = V1[LIPU | LIPL].mean(0); X_ = (V1 - c_) @ side; Z_ = (V1 - c_) @ up; Y_ = (V1 - c_) @ fwd; bw_ = 0.002
+    x0_ = max(X_[LIPU].min(), X_[LIPL].min()); x1_ = min(X_[LIPU].max(), X_[LIPL].max()); nbin = max(int((x1_ - x0_) / bw_), 1)
+    bu = np.clip(((X_[LIPU] - x0_) / bw_).astype(int), 0, nbin - 1); bl = np.clip(((X_[LIPL] - x0_) / bw_).astype(int), 0, nbin - 1)
+    zu = np.full(nbin, np.nan); zl = np.full(nbin, np.nan)
+    for b_ in range(nbin):
+        if (bu == b_).any(): zu[b_] = Z_[LIPU][bu == b_].min()
+        if (bl == b_).any(): zl[b_] = Z_[LIPL][bl == b_].max()
+    ok_ = ~np.isnan(zu) & ~np.isnan(zl); xs_ = x0_ + (np.arange(nbin) + 0.5) * bw_
+    if ok_.sum() > 3:
+        gap = np.clip(np.interp(xs_, xs_[ok_], (zu - zl)[ok_]), 0, 0.0025); mid = np.interp(xs_, xs_[ok_], ((zu + zl) / 2)[ok_])
+        gap = np.convolve(np.pad(gap, 2, mode='edge'), np.ones(5) / 5, 'valid'); mid = np.convolve(np.pad(mid, 2, mode='edge'), np.ones(5) / 5, 'valid')
+        skin_ = used & ~tm & ~TG & ~w['group_eyes'].astype(bool)
+        near_ = skin_ & (X_ > x0_) & (X_ < x1_) & (Y_ > Y_[LIPU | LIPL].max() - 0.012)
+        gi_ = np.interp(X_[near_], xs_, gap); dz = Z_[near_] - np.interp(X_[near_], xs_, mid); t_ = np.clip(np.abs(dz) / 0.006, 0, 1)
+        V1[near_] -= np.outer(np.sign(dz) * 0.75 * gi_ * (1 - t_) ** 2, up)
+        rep['lips'] = {'gap_at_rest_mm_max': round(float(gap.max()) * 1000, 2), 'gap_at_rest_mm_median': round(float(np.median(gap)) * 1000, 2), 'vertices_moved': int((gi_ * (1 - t_) ** 2 > 1e-5).sum())}
 # Between the lower lip and the chin the skin was pushed out, shape by shape, to clear the teeth. Each push is right for
 # its vertex but they are uneven, and once shading follows the shapes the unevenness shows as creases. Even out how the
 # shapes move the skin there (not the lip's own edge, which must still meet the upper lip, and not the mouth corners).
@@ -183,9 +209,13 @@ gname = [g.name for g in body.vertex_groups]; bw = [{gname[g.group]: g.weight fo
 # The app turns the head with the Head bone alone. With automatic weights the body's neck follows the Neck bone, so a turn
 # of the head would stop dead at the join. Give the whole neck a share of the Head bone that grows from nothing at its base
 # to all of it under the skull, so a turn is spread along it as a twist.
-BA = along(BV); rad = np.linalg.norm((BV - NK) - np.outer(BA, AX), axis=1); a0, a1 = -0.35 * NL, 0.9 * NL; twisted = 0
-for i in np.where((BA > a0) & (rad < 1.7 * NR + 0.6 * np.clip(-BA, 0, None)))[0]:
-    h = float(np.clip((BA[i] - a0) / (a1 - a0), 0, 1)); h = h * h * (3 - 2 * h); d_ = bw[i]
+BA = along(BV); rad = np.linalg.norm((BV - NK) - np.outer(BA, AX), axis=1); a0, a1 = -0.6 * NL, 0.9 * NL; twisted = 0
+# The level where the share starts rises with the distance from the neck's axis, as a cone, so the skin of the shoulders
+# beside the neck gets none and there is no edge where the share stops dead (skin would shear along such an edge).
+for i in np.where(BA > a0)[0]:
+    lo_ = a0 + 0.5 * max(rad[i] - NR, 0.0); d_ = bw[i]
+    if BA[i] <= lo_: continue
+    h = float(np.clip((BA[i] - lo_) / (a1 - a0), 0, 1)); h = 0.5 * (h + h * h * (3 - 2 * h))      # eased only half: a full ease starts so slowly that the whole bend falls in the top of the neck
     if d_.get('Head', 0) >= h: continue
     rest = {g: x for g, x in d_.items() if g != 'Head'}; tot = sum(rest.values()) or 1.0
     bw[i] = {**{g: x / tot * (1 - h) for g, x in rest.items()}, 'Head': h}; twisted += 1
@@ -202,6 +232,23 @@ for i in range(len(V1)):
     if not ext[i] or A0[i] >= TOP[i]: weights.append({'Head': 1.0}); continue
     k = float(np.clip((TOP[i] - A0[i]) / (TOP[i] - (a_cut + 0.06 * NL)), 0, 1)); near = bw[kb.find(Vector(V1[i]))[1]]   # exactly the body's weights wherever the body lies under this skin: otherwise the two part when posed and the edge shows
     mix = {g: k * x for g, x in near.items()}; mix['Head'] = mix.get('Head', 0) + (1 - k); weights.append(mix)
+# The head's skin is far finer than the body under it, so weights taken from the nearest body vertex come in patches with a
+# step at each patch's edge, and the neck crumples along those steps when the head tilts. Even them out over the skin, the
+# ring left exactly as the body's edge and the face left on the Head bone.
+nb_ = {}
+for e_ in edges:
+    nb_.setdefault(e_[0], []).append(e_[1]); nb_.setdefault(e_[1], []).append(e_[0])
+free = [i for i in range(len(V1)) if used[i] and ext[i] and A0[i] < TOP[i] and i not in ring_set and i in nb_]
+for _ in range(40):
+    new = {}
+    for i in free:
+        acc = {}
+        for j in nb_[i]:
+            for g, x in weights[j].items(): acc[g] = acc.get(g, 0.0) + x
+        t_ = sum(acc.values())
+        if t_ > 0: new[i] = {g: 0.5 * weights[i].get(g, 0.0) + 0.5 * acc.get(g, 0.0) / t_ for g in set(acc) | set(weights[i])}
+    for i, w_ in new.items(): weights[i] = w_
+rep['join']['neck_skin_vertices_with_evened_weights'] = len(free)
 
 # ---- 4. Body: colour to the head's at the join, then lose its own head. Push what is left under the head's neck skin inward.
 skin_img = bpy.data.images.load(os.path.join(td, 'skin.png')); sp = np.array(skin_img.pixels[:]).reshape(skin_img.size[1], skin_img.size[0], 4)
@@ -224,6 +271,12 @@ hc, bcm = head_colour(low), np.percentile(np.array(bc), 75, axis=0); gain = np.c
 gain = np.sqrt(gain); sp[:, :, :3] = np.clip(sp[:, :, :3] / gain, 0, 1)
 bp[:, :, :3] = np.clip(bp[:, :, :3] * gain, 0, 1); new = bpy.data.images.new('body_colour', bimg.size[0], bimg.size[1]); new.pixels = bp.ravel().tolist()
 new.filepath_raw = os.path.join(os.path.dirname(dst), 'body_colour.png'); new.file_format = 'PNG'; new.save(); btex.image = new
+# Hands grafted on by graft_hands.py carry the body's colour per vertex: they take the same change.
+hands = bpy.data.objects.get('Hands')
+if hands and 'Col' in hands.data.color_attributes:
+    ca_ = hands.data.color_attributes['Col']; c_ = np.zeros(len(ca_.data) * 4); ca_.data.foreach_get('color', c_); c_ = c_.reshape(-1, 4)
+    e_ = np.where(c_[:, :3] <= 0.0031308, c_[:, :3] * 12.92, 1.055 * np.clip(c_[:, :3], 0, 1) ** (1 / 2.4) - 0.055); e_ = np.clip(e_ * gain, 0, 1)
+    c_[:, :3] = np.where(e_ <= 0.04045, e_ / 12.92, ((e_ + 0.055) / 1.055) ** 2.4); ca_.data.foreach_set('color', c_.ravel())
 rep['colour'] = {'head_at_join': hc.round(3).tolist(), 'body_at_join': bcm.round(3).tolist(), 'gain_on_body_and_inverse_on_head': gain.round(3).tolist()}
 # The head's neck is painted from its own mesh, lit and shaded its own way. Fade it into the body's colour toward the ring,
 # so the two skins are one colour where they meet.
@@ -313,7 +366,22 @@ for ti in inner_faces:
     r = raster(ti, tol=-0.6)
     if r is None: continue
     f = Fk[ti]; dv = np.where(sockv[f], dlip[f], 0.0); shade = 1.0 - 0.55 * np.clip((r[2] @ dv) / INNER, 0, 1); sp[r[0], r[1], :3] = lipcol[None, :] * shade[:, None]
-rep['mouth'] = {'dark_texels_repainted': int(dark.sum()), 'inner_lip_faces_painted': len(inner_faces), 'lip_colour': np.round(lipcol, 3).tolist()}
+# The corners of the mouth again: grey smudges are left there, the shadow the source picture had in the corner and beside
+# the lower lip. Within a centimetre of each corner, any texel darker than it should be is painted the colour that belongs
+# there: lip at the lips, fading to the skin's own colour a few millimetres away.
+xs_l = (V1[lip_i] - V1[lip_i].mean(0)) @ side; corners = [V1[lip_i[xs_l.argmin()]], V1[lip_i[xs_l.argmax()]]]; RC = 0.011
+skinmask = regmask & ~lipmask; skincol = np.percentile(sp[skinmask][:, :3], 60, axis=0) if skinmask.any() else np.array([0.85, 0.8, 0.78])
+dcor = np.min([np.linalg.norm(V1 - c_, axis=1) for c_ in corners], axis=0); cw_v = np.clip(1 - dcor / RC, 0, 1); cw_v = cw_v * cw_v * (3 - 2 * cw_v)
+dl_v = np.array([kl.find(Vector(V1[i]))[2] if cw_v[i] > 0 else 9.0 for i in range(len(V1))]); fl_v = np.clip(dl_v / 0.005, 0, 1)[:, None]
+tc_v = lipcol[None, :] * (1 - fl_v) + skincol[None, :] * fl_v; LW = np.array([0.3, 0.59, 0.11]); smudge = 0
+for ti in range(len(Fk)):
+    f = Fk[ti]
+    if TILE[idx[ti]] != 1001 or cw_v[f].max() <= 0 or not (ext[f].all() or ti in inner_faces): continue
+    r = raster(ti, tol=-0.05)
+    if r is None: continue
+    tcol = r[2] @ tc_v[f]; cw_ = r[2] @ cw_v[f]; cur = sp[r[0], r[1], :3]; lt, lc = tcol @ LW, cur @ LW
+    w_ = (cw_ * np.clip((0.97 * lt - lc) / (0.08 * lt), 0, 1))[:, None]; sp[r[0], r[1], :3] = (1 - w_) * cur + w_ * tcol; smudge += int((w_[:, 0] > 0.05).sum())
+rep['mouth'] = {'corner_texels_recoloured': smudge, 'dark_texels_repainted': int(dark.sum()), 'inner_lip_faces_painted': len(inner_faces), 'lip_colour': np.round(lipcol, 3).tolist()}
 joined = bpy.data.images.new('skin_joined', Wt, Ht); joined.pixels = sp.ravel().tolist(); joined.filepath_raw = os.path.join(os.path.dirname(dst), 'skin_joined.png'); joined.file_format = 'PNG'; joined.save(); skin_img = joined
 rep['colour']['neck_texels_blended'] = painted
 bsdf = next(n for n in bmat.node_tree.nodes if n.type == 'BSDF_PRINCIPLED')
@@ -383,15 +451,24 @@ def mat(name, image=None, rgb=None):
         tx = m.node_tree.nodes.new('ShaderNodeTexImage'); tx.image = image if not isinstance(image, str) else bpy.data.images.load(os.path.join(td, image)); m.node_tree.links.new(tx.outputs['Color'], b.inputs['Base Color'])
     else: b.inputs['Base Color'].default_value = (*rgb, 1)
     me.materials.append(m)
-mat('skin', skin_img); mat('eye_l', 'eye_l.png'); mat('eye_r', 'eye_r.png'); mat('teeth', rgb=(0.9, 0.88, 0.8)); mat('gums', rgb=(0.6, 0.25, 0.25)); mat('mouth', rgb=(0.16, 0.045, 0.045))
+# Teeth, gums and tongue get darker toward the back of the mouth, as they would in the shade of the cheeks. A game renderer
+# lights the back teeth as brightly as the front ones, and in a wide mouth they then show as white points at its corners.
+def shaded(name, front, back):
+    im = bpy.data.images.new(name, 64, 4); px = np.ones((4, 64, 4)); t_ = np.linspace(0, 1, 64)[None, :, None] ** 0.8
+    px[:, :, :3] = np.array(front)[None, None, :] * (1 - t_) + np.array(back)[None, None, :] * t_
+    im.pixels = px.ravel().tolist(); im.filepath_raw = os.path.join(os.path.dirname(dst), name + '.png'); im.file_format = 'PNG'; im.save(); return im
+mat('skin', skin_img); mat('eye_l', 'eye_l.png'); mat('eye_r', 'eye_r.png'); mat('teeth', shaded('teeth_shade', (0.92, 0.89, 0.83), (0.15, 0.11, 0.1)))
+mat('gums', shaded('gums_shade', (0.5, 0.2, 0.2), (0.11, 0.04, 0.04))); mat('mouth', rgb=(0.16, 0.045, 0.045)); mat('tongue', shaded('tongue_shade', (0.62, 0.3, 0.31), (0.2, 0.08, 0.09)))
+depth = -(V1 @ fwd); d0 = depth[tm & used].min() if (tm & used).any() else 0.0; dspan = max(0.5 * (depth[tm & used].max() - d0), 1e-4) if (tm & used).any() else 1.0
+shade_u = np.clip((depth - d0) / dspan + 0.18 * LT_, 0.02, 0.98)             # full dark half way back; the lower row sits in the lip's shade, so it starts darker
 sock = w['group_mouth_sock'].astype(bool)
 uvl = me.uv_layers.new(name='UVMap')
 for p in me.polygons:
     p.use_smooth = True; ti = idx[p.index]; tile = int(TILE[ti]); f = F[ti]
     if tile == 1001 and (sock[f] & ~ext[f]).all() and p.index not in inner_faces: p.material_index = 5; continue      # the lining of the mouth: dark, so an open mouth with no teeth reads as a mouth
-    p.material_index = 0 if tile == 1001 else 1 if tile == 1002 else 2 if tile == 1004 else (3 if vm[f].min() == 4 else 4)
+    p.material_index = 0 if tile == 1001 else 1 if tile == 1002 else 2 if tile == 1004 else (6 if TG[f].all() else 3 if vm[f].min() == 4 else 4)
     for li in p.loop_indices:
-        k = int(np.where(f == me.loops[li].vertex_index)[0][0]); uvl.data[li].uv = (float(TUV[ti, k, 0]), float(TUV[ti, k, 1]))
+        k = int(np.where(f == me.loops[li].vertex_index)[0][0]); uvl.data[li].uv = (float(TUV[ti, k, 0]), float(TUV[ti, k, 1])) if p.material_index < 3 else (float(shade_u[f[k]]), 0.5)
 ob.shape_key_add(name='Basis', from_mix=False)
 for an in arkit:
     k = ob.shape_key_add(name=an, from_mix=False); k.value = 0.0; k.data.foreach_set('co', (V1 + OFF[an]).astype(np.float32).ravel())
