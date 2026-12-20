@@ -443,6 +443,21 @@ rep['join']['seam']['body_cut_vertices_kept_on_the_edge'] = len(held_i)
 rep['join']['seam']['gap_between_meshes_mm_max'] = round(float(np.abs(np.array([body.data.vertices[b_].co[:] for b_ in seam_bi]) - SEAM).max()) * 1000, 4)
 rep['body'] = {'vertices_cut': int(gone), 'vertices_left': len(body.data.vertices)}
 
+# The eye-look shapes move the lids but leave the eyeballs where they are, so the eyes would never turn. Each eyeball is
+# turned about its own centre in those shapes: 30 degrees in or out, 22 up, 28 down at full strength.
+def turned(P, c, axis, deg):
+    a = np.radians(deg); k = axis / np.linalg.norm(axis); v = P - c
+    return v * np.cos(a) + np.cross(k, v) * np.sin(a) + np.outer(v @ k, k) * (1 - np.cos(a)) - v
+rep['eyes'] = {}
+for tile_, nm_ in ((1002, 'eye_l'), (1004, 'eye_r')):
+    ev = np.unique(F[np.asarray(TILE) == tile_]); ev = ev[used[ev]]
+    if not len(ev): continue
+    c = 0.5 * (V1[ev].min(0) + V1[ev].max(0)); left = float((c - V1[used].mean(0)) @ side) > 0     # the character's left is +side
+    for an, axis, deg in ((f"eyeLookOut{'Left' if left else 'Right'}", up, 30.0 if left else -30.0), (f"eyeLookIn{'Left' if left else 'Right'}", up, -30.0 if left else 30.0),
+                          (f"eyeLookUp{'Left' if left else 'Right'}", np.cross(fwd, up), 22.0), (f"eyeLookDown{'Left' if left else 'Right'}", np.cross(fwd, up), -28.0)):
+        if an in OFF: OFF[an] = OFF[an].copy(); OFF[an][ev] += turned(V1[ev], c, axis, deg)
+    rep['eyes'][nm_] = {'vertices': int(len(ev)), 'side': 'left' if left else 'right', 'radius_mm': round(float(np.linalg.norm(V1[ev] - c, axis=1).max()) * 1000, 1)}
+
 # ---- 5. Build the head object, skin it, export.
 me = bpy.data.meshes.new('Head'); me.from_pydata(V1.tolist(), [], Fk.tolist()); me.update(); ob = bpy.data.objects.new('Head', me); bpy.context.scene.collection.objects.link(ob)
 def mat(name, image=None, rgb=None):
@@ -458,14 +473,22 @@ def shaded(name, front, back):
     px[:, :, :3] = np.array(front)[None, None, :] * (1 - t_) + np.array(back)[None, None, :] * t_
     im.pixels = px.ravel().tolist(); im.filepath_raw = os.path.join(os.path.dirname(dst), name + '.png'); im.file_format = 'PNG'; im.save(); return im
 mat('skin', skin_img); mat('eye_l', 'eye_l.png'); mat('eye_r', 'eye_r.png'); mat('teeth', shaded('teeth_shade', (0.92, 0.89, 0.83), (0.15, 0.11, 0.1)))
-mat('gums', shaded('gums_shade', (0.5, 0.2, 0.2), (0.11, 0.04, 0.04))); mat('mouth', rgb=(0.16, 0.045, 0.045)); mat('tongue', shaded('tongue_shade', (0.62, 0.3, 0.31), (0.2, 0.08, 0.09)))
+mat('gums', shaded('gums_shade', (0.5, 0.2, 0.2), (0.11, 0.04, 0.04))); mat('mouth', shaded('mouth_shade', tuple(float(x) for x in 0.45 * lipcol), (0.16, 0.045, 0.045))); mat('tongue', shaded('tongue_shade', (0.62, 0.3, 0.31), (0.2, 0.08, 0.09)))
+next(n for n in me.materials[5].node_tree.nodes if n.type == 'BSDF_PRINCIPLED').inputs['Roughness'].default_value = 1.0      # no glints from the lining
 depth = -(V1 @ fwd); d0 = depth[tm & used].min() if (tm & used).any() else 0.0; dspan = max(0.5 * (depth[tm & used].max() - d0), 1e-4) if (tm & used).any() else 1.0
 shade_u = np.clip((depth - d0) / dspan + 0.18 * LT_, 0.02, 0.98)             # full dark half way back; the lower row sits in the lip's shade, so it starts darker
 sock = w['group_mouth_sock'].astype(bool)
 uvl = me.uv_layers.new(name='UVMap')
 for p in me.polygons:
     p.use_smooth = True; ti = idx[p.index]; tile = int(TILE[ti]); f = F[ti]
-    if tile == 1001 and (sock[f] & ~ext[f]).all() and p.index not in inner_faces: p.material_index = 5; continue      # the lining of the mouth: dark, so an open mouth with no teeth reads as a mouth
+    if tile == 1001 and (sock[f] & ~ext[f]).all() and p.index not in inner_faces:
+        # The lining of the mouth: dark, so an open mouth with no teeth reads as a mouth. It starts in the shaded lip colour
+        # where the lips' painted inner faces end and darkens over the next 16 mm: lips seldom seal at the corners, and a
+        # lining that was dark from its first face showed there as a black notch.
+        p.material_index = 5
+        for li in p.loop_indices:
+            v_ = me.loops[li].vertex_index; uvl.data[li].uv = (float(np.clip((dlip[v_] - INNER) / 0.016, 0.02, 0.98)) if sockv[v_] else 0.02, 0.5)
+        continue
     p.material_index = 0 if tile == 1001 else 1 if tile == 1002 else 2 if tile == 1004 else (6 if TG[f].all() else 3 if vm[f].min() == 4 else 4)
     for li in p.loop_indices:
         k = int(np.where(f == me.loops[li].vertex_index)[0][0]); uvl.data[li].uv = (float(TUV[ti, k, 0]), float(TUV[ti, k, 1])) if p.material_index < 3 else (float(shade_u[f[k]]), 0.5)
@@ -485,6 +508,26 @@ for i in np.where(used & (zk > 0))[0]:
     bn_ = body_normal(V1[i]); bn_ = hitN[i] if bn_ is None else bn_
     j = remap[i]; kq = min(1.0, zk[i] * 1.5); n_ = (1 - kq) * own[j] + kq * bn_; cn[j] = n_ / max(np.linalg.norm(n_), 1e-9)
 for i in ring_set: cn[remap[i]] = SEAM_N[seam_of[i]]
+# The inner faces of the lips are painted as lip, but they face into the mouth, so they are lit as its inside: dark notches
+# with bright specks at the corners of the mouth. They are given a normal that faces forward, and fix_morph_normals.py keeps
+# it in every shape (it reads the list of places written here).
+inner_v = sorted({int(v) for ti in inner_faces for v in Fk[ti] if sock[v] and used[v]})
+for v in inner_v: cn[remap[v]] = fwd
+# At each corner of the mouth the skin is pinched into a few small faces that point every way. Lit by their own normals
+# they show as a dark notch with bright specks, worse in a smile. The patch within 7 mm of each corner takes the normal of
+# the smooth skin in a ring round it, fading out toward the patch's edge.
+held_v = list(inner_v); lip_i = np.where(lipv)[0]; rep['mouth']['corner_vertices_smoothed'] = 0
+if len(lip_i):
+    skin_v = np.unique(Fk[np.asarray(TILE)[np.asarray(idx)] == 1001]); skin_v = skin_v[used[skin_v]]; s_ = V1[lip_i] @ side
+    for c in (V1[lip_i[s_.argmax()]], V1[lip_i[s_.argmin()]]):
+        d_ = np.linalg.norm(V1[skin_v] - c, axis=1); ring_ = skin_v[(d_ > 0.007) & (d_ < 0.012) & ext[skin_v]]
+        if not len(ring_): continue
+        nbar = own[remap[ring_]].mean(0); nbar /= max(np.linalg.norm(nbar), 1e-9)
+        for v, dv in zip(skin_v[d_ < 0.007], d_[d_ < 0.007]):
+            k = float(np.clip((0.007 - dv) / 0.003, 0, 1)); n_ = (1 - k) * cn[remap[v]] + k * nbar; cn[remap[v]] = n_ / max(np.linalg.norm(n_), 1e-9); rep['mouth']['corner_vertices_smoothed'] += 1
+            if k > 0.5: held_v.append(int(v))
+json.dump([[round(float(V1[v][0]), 6), round(float(V1[v][2]), 6), round(float(-V1[v][1]), 6)] for v in sorted(set(held_v))], open(dst + '.hold_normals.json', 'w'))
+rep['mouth']['inner_lip_vertices_facing_forward'] = len(inner_v)
 me.normals_split_custom_set_from_vertices(cn.tolist())
 ob.parent = rig; md = ob.modifiers.new('Armature', 'ARMATURE'); md.object = rig
 bpy.ops.object.select_all(action='SELECT')
