@@ -412,10 +412,16 @@ head: the fitted head sits a little lower than Route B's, and the hair does not 
 
 ```
 PY scripts/reseat_hair.py out/<name>/gnmbody/<name>.glb out/<name>/gnmbody/<name>.glb
+PY scripts/smooth_garment_weights.py out/<name>/gnmbody/<name>.glb out/<name>/gnmbody/<name>.glb
 ```
 
-It also brings the hairline down the forehead (`--forward <degrees>`, default 8, about 2 mm a degree), and works on a
+The first also brings the hairline down the forehead (`--forward <degrees>`, default 8, about 2 mm a degree), and works on a
 Route B character as well.
+
+The second is for the clothes. A garment vertex moves with the skin it lies on, so under an arm two vertices a few
+millimetres apart can follow different bones (one the arm, one the ribs), and the cloth between them pulls out into a
+spike when the arm lifts. `smooth_garment_weights.py` evens the weights out around such places and leaves the rest of
+the garment exactly as it was. It works on a Route B character as well. Check it with the arms raised.
 
 ## Starting from a 3D model you already have
 
@@ -497,6 +503,7 @@ character: `expression_strength` 1.4, `lip_sync_softness` 1.4, `mouth_size` 0.75
 | `gnm_body_prepare.py` | Python | Route C: finished head, skin picture, shapes and weights for the fitted model |
 | `gnm_body_character.py` | Blender | Route C: builds the one-mesh character on the set body's rig, and dresses it |
 | `reseat_hair.py` | Python | Seats a hairstyle with a scalp cap on the finished head and lowers the hairline |
+| `smooth_garment_weights.py` | Python | Evens out a garment's bone weights where neighbouring vertices follow different bones (under the arms, between the legs), so the cloth does not pull into spikes when a limb lifts |
 | `export_original.py`, `export_parts.py`, `transfer_to_original.py`, `apply_shapes.py` | mixed | Shapes onto a model's own mesh |
 | `shape_strength.py`, `body_profile.py`, `inspect_glb.py`, `inspect_fbx.py` | mixed | Measurements and listings |
 
