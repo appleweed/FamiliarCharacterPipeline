@@ -65,7 +65,11 @@ if bpy is not None:                                                # ---- inside
     bpy.ops.wm.read_factory_settings(use_empty=True); bpy.ops.import_scene.gltf(filepath=src)
     keyed = [o for o in bpy.data.objects if o.type == 'MESH' and o.data.shape_keys]
     assert keyed, 'no mesh with shape keys in this file'
-    pts = [o.matrix_world @ v.co for o in keyed for v in o.data.vertices]
+    def on_head(o):                                                # in a whole character, only what the head bone carries
+        g = o.vertex_groups.get('Head')
+        if g is None or len(o.vertex_groups) < 2: return list(o.data.vertices)
+        return [v for v in o.data.vertices if any(x.group == g.index and x.weight > 0.5 for x in v.groups)] or list(o.data.vertices)
+    pts = [o.matrix_world @ v.co for o in keyed for v in on_head(o)]
     lo = Vector((min(p.x for p in pts), min(p.y for p in pts), min(p.z for p in pts))); hi = Vector((max(p.x for p in pts), max(p.y for p in pts), max(p.z for p in pts)))
     # The face is the front, upper part of the keyed mesh; a head with a neck is taller than its face.
     span = min(hi.z - lo.z, (hi.x - lo.x) * 1.45); centre = Vector(((lo.x + hi.x) / 2, (lo.y + hi.y) / 2, hi.z - 0.47 * span))

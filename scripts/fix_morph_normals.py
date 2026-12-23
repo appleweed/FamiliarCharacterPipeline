@@ -47,4 +47,7 @@ for m in g.meshes:
             if ii is not None:
                 sv = np.frombuffer(bytes(blob[vo:vo + len(ii) * 12]), np.float32).reshape(-1, 3).copy(); k = ~moved[ii]; done += int((np.abs(sv[k]).max(1) > 1e-4).sum()) if k.any() else 0; sv[k] = 0; blob[vo:vo + len(ii) * 12] = sv.tobytes()
             nn = read(t['NORMAL']); a_ = g.accessors[t['NORMAL']]; a_.min = nn.min(0).tolist(); a_.max = nn.max(0).tolist()
+# See-through hair is drawn cut out, not blended: blended strands are drawn in the wrong order from most angles.
+for m in g.materials:
+    if m.alphaMode == 'BLEND': m.alphaMode = 'MASK'; m.alphaCutoff = 0.35; m.doubleSided = True; print('cut-out material:', m.name)
 g.set_binary_blob(bytes(blob)); g.save(dst); print('normals reset on still vertices:', done, ' vertices holding their base normal:', held)

@@ -1,7 +1,7 @@
 # Character face pipeline
 
 Turns a 3D head into a character with the 52 ARKit face shapes (blink, jaw, smile, the mouth shapes speech needs), and can
-join that head to a generated body to give one rigged character file (`.glb`) that walks and talks in Familiar.
+join that head to a body to give one rigged character file (`.glb`) that walks and talks in Familiar.
 
 It is a folder of Python scripts. There is no installer and no window. Everything runs on your own computer except the
 optional step of generating a 3D model from concept images, which uses your own Meshy account.
@@ -245,6 +245,178 @@ PY scripts/shape_sheet.py out/<name>/char/<name>.glb out/<name>/char/shapes
 
 Show the person `r_full.png` (front, three-quarter, back), `r_neck.png` and the new shape sheet.
 
+## Clothes and hair
+
+A set body (`make_body.py`) can be dressed. Garments are MakeHuman's kind: a `.mhclo` file with its `.obj`, `.mhmat` and
+pictures beside it. Each garment vertex is stored as a place on MakeHuman's base mesh, so one garment file fits every
+set body, whatever its sex, build or height.
+
+**Wearing garments.** Add `--clothes` to `make_body.py`, listing the outermost garment first:
+
+```
+BLENDER -b --factory-startup --python scripts/make_body.py -- <abs>/work/<name>/body_rig.blend <abs>/work/<name>/joints.json --gender female --build slender --height 1.62 --skin 0.86,0.76,0.75 --clothes <abs>/clothes/jacket/jacket.mhclo <abs>/clothes/pants/pants.mhclo@0.2,0.2,0.25
+```
+
+`@r,g,b` after a garment dyes it that colour and keeps its weave and shading. A garment moves with the weights of the
+skin under it; hair and hats move with the head alone. Skin a garment covers is left out, so none shows through, and
+the painted bodysuit is not added. Then join the head as in Route B step 3. In the finished file each garment is a mesh
+named `Clothes_<name>`, which is what Route C's `--wear` looks for.
+
+Where garments come from:
+
+- MakeHuman's asset packs (http://www.makehumancommunity.org): ready to wear. Each file's `license` line near the top
+  says what its author allows. CC0 is free of conditions; CC-BY needs the author credited wherever the character is
+  shown. Check it before a character is published.
+- Any other garment model, fitted with `fit_clothes.py`, below.
+
+**Fitting a garment made for another figure.** `fit_clothes.py` takes a garment modelled for some other body (a game
+mannequin, a figure from another character tool), fits it to a set body and writes the three MakeHuman files, so
+`--clothes` can wear it like any other.
+
+```
+BLENDER -b --factory-startup --python scripts/fit_clothes.py -- <abs>/jacket.fbx <abs>/clothes/jacket --name jacket --garment <object name> --mannequin-file <abs>/mannequin.fbx --colour <abs>/jacket_colour.png --normal <abs>/jacket_normal.png --gender female --build slender --height 1.62
+```
+
+The model can be `.fbx`, `.obj`, `.glb` or `.blend`. Give the same `--gender`, `--build` and `--height` as the body it
+is first meant for; it will still fit the others. Run a downloaded `.blend` with Blender's `--disable-autoexec`, so
+scripts inside it do not run.
+
+| Option | Meaning |
+| --- | --- |
+| `--garment a,b` | The objects that make up the garment, by name. `inspect_fbx.py` lists a file's objects. |
+| `--material <name>` | Only the faces with this material: for one object that holds several pieces (a hair cap and its strands). |
+| `--mannequin <object>` | The figure the garment was made on, when it is in the same file. |
+| `--mannequin-file <fbx or glb>` | That figure, from a file of its own. |
+| `--landmarks <json>` | Where the wearer's joints are, when there is no mannequin with a skeleton (see below). |
+| `--centre x[,y,z]` | Where the wearer's middle is, for a pack that lays its pieces out side by side. |
+| `--ease 1.2` | Wider about the body than the wearer is. 1.2 to 1.3 for a garment that should hang big, such as a padded jacket. |
+| `--bind skirt` | Bind to MakeHuman's skirt helper, so a skirt does not split with the legs. |
+| `--colour`, `--normal`, `--opacity` | The garment's pictures. `--flip-green` for a normal map whose green channel runs the other way (bumps look like dents). |
+| `--texture-size 2048` | The pictures are made no larger than this. |
+| `--clear 0.004` | How far off the skin the garment is kept, in metres. |
+| `--licence`, `--author` | Written into the `.mhclo`, so the terms travel with the garment. |
+
+How it fits. The wearer's joints, in pairs, are treated as bones. The garment is carried from the wearer's bones to the
+body's, each vertex by the bones it is near, with lengths and girths scaled to this body. Where there is a mannequin,
+each vertex is then moved as the mannequin's skin beside it has to move to become this body's skin. Last, nothing is
+left under the skin, and each vertex is bound to the nearest place on the body's own part: a sleeve to the arm, not to
+the ribs beside it.
+
+The joints are read from the mannequin's skeleton when it is one the script knows: Unreal's mannequins, Character
+Creator figures, and Mixamo-named rigs. It prints them as `LANDMARKS`. Otherwise write them in a file, for the +x side
+only (the other side is its mirror), in the model's own metres, Z up, the figure facing -Y:
+
+```
+{"pelvis": [x, y, z], "neck": .., "head_top": .., "shoulder": .., "elbow": .., "wrist": .., "hip": .., "knee": .., "ankle": ..}
+```
+
+A garment that came with no mannequin can be fitted from landmarks measured off the garment itself; the result is
+rougher, since there is no skin to compare with.
+
+**Check the fit before wearing it.** The script prints a `FITTED` report and writes `<name>_fit.glb`, the garment on the
+body it was fitted to, and `<name>_fit.json`. Render the preview (`render_glb.py`) and look closely at the wrists,
+shoulders, hem and the back of the neck: those are where a fit goes wrong. In the report, `skin_showing` should be near
+zero and `from_mannequin.under_its_skin` small. Then build the character and watch it walk: some faults only show in
+motion.
+
+Hair is fitted the same way, as a garment on the head. A hairstyle made of a scalp cap and cards of hair is two
+garments (use `--material` to take each from the one object, and name the cap `<name>_scalp`). After the head is joined,
+run `reseat_hair.py` (Route C, step 4): the hair was fitted to the set body's own head, not to the character's.
+
+What has not worked well: garments much bulkier than the body lose their volume unless `--ease` is raised, and thin
+openings (cuffs, hems, collars) can flare where the garment's bones meet. Garments keep the terms they came with: a
+licensed download stays licensed after fitting, and the fitted files should not be shared unless its terms allow it.
+
+## Route C: the whole character on GNM Body (newer, less tried)
+
+Result: the same kind of file as Route B, `out/<name>/gnmbody/<name>.glb`, but the body, head and hands are one mesh:
+Google's GNM Body, fitted to the character. There is no join at the neck to hide, and the neck bends more smoothly when
+the head turns. The face, the 52 shapes, the rig's 52 bone names and the clips are the same as in Route B, so Familiar
+treats both alike.
+
+GNM Body came out as a preview on 2026-12-21, in the same repository as GNM Head. One model covers body shape, face
+shape, hands and expressions, and its head has the same layout as GNM Head, vertex for vertex. Google is still
+changing it, which is the reason to keep this route beside Route B: when the body model improves, characters built
+this way improve with a re-run. Route B stays the tried one. This route has been run on one character.
+
+It starts from a finished Route A head and a Route B set body (`make_body.py`), and uses them as targets. So do Route A,
+then make the bare body:
+
+```
+BLENDER -b --factory-startup --python scripts/make_body.py -- <abs>/work/<name>/bare_rig.blend <abs>/work/<name>/bare_joints.json --gender female --build slender --height 1.62 --skin 0.86,0.76,0.75
+```
+
+**Set up (once).** The body model is in a newer version of GNM than the one Route A is pinned to. Keep both: fetch the
+newer one beside the first, and point Python at it only for this route's steps.
+
+```
+git clone https://github.com/google/GNM.git GNM_body
+git -C GNM_body checkout 69a73d4e70c0daacdb2af9e71cc8e52260868781
+uv pip install --python .venv/Scripts/python.exe jax optax
+```
+
+In the steps below, `PYB` means `PY` run with the environment variable `PYTHONPATH=GNM_body` (Git Bash:
+`PYTHONPATH=GNM_body PY ...`; PowerShell: `$env:PYTHONPATH = "GNM_body"` first, and clear it afterwards). The body
+model's weights (about 130 MB with the head's) download by themselves into `.cache/gnm` in your home folder the first
+time. Google's repository does not state a licence for those weights separately from its Apache 2.0 code: read its
+terms before you publish a character built on them.
+
+**1. Targets.** The body as arrays, the finished head as arrays, and the list that says which body-model vertex each
+head vertex is.
+
+```
+BLENDER -b --factory-startup --python scripts/gnm_body_targets.py -- <abs>/work/<name>/bare_rig.blend <abs>/out/<name>/gnmbody/mh_body.npz
+BLENDER -b --factory-startup --python scripts/assemble_character.py -- <abs>/work/<name>/bare_rig.blend <abs>/out/<name>/warp/warped_clean.npz <abs>/out/<name>/tex <abs>/work/<name>/bare_joints.json <abs>/out/<name>/gnmbody/ref.glb --dump <abs>/out/<name>/gnmbody/head_dump.npz
+PYB scripts/gnm_head_map.py out/<name>/gnmbody/head_to_body.npy
+```
+
+Give `assemble_character.py` the same teeth options as you would in Route B: the head it saves with `--dump` is the
+finished one (teeth, lips at rest, mouth lining, eye turns), and this route uses it as it is. `gnm_head_map.py` should
+print `quads exact 17662 17662`. Its result is the same for every character; make it once and keep it.
+
+**2. Fit.**
+
+```
+PYB scripts/fit_gnm_body.py out/<name>/warp/warped_clean.npz out/<name>/tex/uv.npz out/<name>/gnmbody/mh_body.npz out/<name>/gnmbody/mh_body.npz.bones.json work/<name>/bare_joints.json out/<name>/gnmbody/head_to_body.npy out/<name>/gnmbody
+```
+
+The head is fitted vertex to vertex, the body by nearest points on the set body's surface, started from the two rigs'
+joints, with the knuckles as targets so the wrists do not twist. It writes `fit.npz`, `fit_report.json` and three
+`.obj` files to look at. In the report, on our character: head error 2.2 mm median, body to target 1.5 mm median,
+height within 1 mm of the one asked for. The identity figures (`rms`, in units of the model's own spread) were near 1;
+figures of 2 or more mean the model was pushed to a shape it does not hold well.
+
+**3. Build.**
+
+```
+PYB scripts/gnm_body_prepare.py out/<name>/gnmbody/fit.npz out/<name>/gnmbody/head_dump.npz out/<name>/gnmbody
+BLENDER -b --factory-startup --python scripts/gnm_body_character.py -- <abs>/work/<name>/bare_rig.blend <abs>/out/<name>/gnmbody/char.npz <abs>/out/<name>/gnmbody/skin_body.png <abs>/out/<name>/gnmbody/<name>.glb [--wear <abs>/<a Route B character>.glb]
+PY scripts/fix_morph_normals.py out/<name>/gnmbody/<name>.glb out/<name>/gnmbody/<name>.glb
+```
+
+`gnm_body_prepare.py` puts the finished head exactly where the fit has it, eases the move out over a band of the neck,
+paints the face's colour into the body's own skin picture (one tone below the neck, taken from the head), and names the
+weights for the rig's bones. `gnm_body_character.py` keeps the set body's skeleton and moves each bone, without
+turning it, to the fitted model's joint, so clips made for that skeleton still apply (on our character the bones moved
+13 mm at the median).
+
+`--wear` dresses the character in the clothes and hair of a character already built by Route B on the same set body:
+every mesh in it named `Clothes_...`. They keep their own weights and materials. Body faces under them are removed, and
+cloth the new body stands through is moved clear. Without `--wear` the body is bare skin.
+
+**4. GATE: stills, as in Route B step 4.** Compare with the Route B character if there is one, at rest and posed.
+Look at the neck, the wrists and wherever cloth ends.
+
+If the character wears a hairstyle that came with a scalp cap (a mesh whose name ends in `_scalp`), seat it on this
+head: the fitted head sits a little lower than Route B's, and the hair does not follow by itself.
+
+```
+PY scripts/reseat_hair.py out/<name>/gnmbody/<name>.glb out/<name>/gnmbody/<name>.glb
+```
+
+It also brings the hairline down the forehead (`--forward <degrees>`, default 8, about 2 mm a degree), and works on a
+Route B character as well.
+
 ## Starting from a 3D model you already have
 
 A head model with no face shapes can enter Route A at step 2 in place of the Meshy file, as long as it is a GLB (or FBX)
@@ -292,6 +464,9 @@ character: `expression_strength` 1.4, `lip_sync_softness` 1.4, `mouth_size` 0.75
 - Hair, lashes and jewellery in the concept image become flat texture on the skin.
 - Very large cartoon eyes show a slight polygon edge at the lids.
 - Faces with almost no jaw below the mouth are built without teeth.
+- Route C: the body below the neck is one flat skin tone; the fingers rest in the body model's own pose; clothes taken
+  with `--wear` keep the weights made for the set body, so cloth near cuffs, collar and hem may cut into the body in
+  strong poses; the preview model has no shapes that correct a bent elbow or hip, and a crease shows at the hip when the leg lifts.
 - Mac is untested.
 
 ## The scripts
@@ -311,10 +486,17 @@ character: `expression_strength` 1.4, `lip_sync_softness` 1.4, `mouth_size` 0.75
 | `shape_sheet.py` | Python, starts Blender | The review sheet and comparisons |
 | `render_glb.py`, `render_fitted.py`, `render_character.py` | Blender | Check pictures |
 | `rig_body.py` | Blender | Skeleton and skinning for a generated A-pose body |
-| `make_body.py` | Blender | Builds a rigged set body (sex, build, age, height) from MakeHuman's base mesh |
+| `make_body.py` | Blender | Builds a rigged set body (sex, build, age, height) from MakeHuman's base mesh, bare or dressed |
+| `fit_clothes.py` | Blender | Fits a garment or hairstyle made for another figure to the set body, as MakeHuman garment files |
 | `graft_hands.py` | Blender | Replaces mitten hands with modelled ones that have fingers and finger bones |
 | `assemble_character.py` | Blender | Joins head and body into one character |
 | `fix_morph_normals.py` | Python | Repairs shading data after the join |
+| `gnm_body_targets.py` | Blender | Route C: saves a set body and its bones as arrays |
+| `gnm_head_map.py` | Python | Route C: which GNM Body vertex each GNM Head vertex is |
+| `fit_gnm_body.py` | Python | Route C: fits GNM Body to the head and the set body |
+| `gnm_body_prepare.py` | Python | Route C: finished head, skin picture, shapes and weights for the fitted model |
+| `gnm_body_character.py` | Blender | Route C: builds the one-mesh character on the set body's rig, and dresses it |
+| `reseat_hair.py` | Python | Seats a hairstyle with a scalp cap on the finished head and lowers the hairline |
 | `export_original.py`, `export_parts.py`, `transfer_to_original.py`, `apply_shapes.py` | mixed | Shapes onto a model's own mesh |
 | `shape_strength.py`, `body_profile.py`, `inspect_glb.py`, `inspect_fbx.py` | mixed | Measurements and listings |
 

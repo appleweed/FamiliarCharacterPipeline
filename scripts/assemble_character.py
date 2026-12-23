@@ -16,6 +16,7 @@ a = sys.argv[sys.argv.index('--') + 1:]; blend, wp, td, jp, dst = a[:5]
 rpath = a[a.index('--report') + 1] if '--report' in a else None
 bpy.ops.wm.open_mainfile(filepath=blend)
 body = bpy.data.objects['Body']; rig = bpy.data.objects['Armature']; J = json.load(open(jp)); H = J['height']; jt = {k: np.array(v) for k, v in J['joints'].items()}
+HEAD0 = np.array([v.co[:] for v in body.data.vertices]); TREE0 = __import__('mathutils.bvhtree', fromlist=['BVHTree']).BVHTree.FromPolygons(HEAD0.tolist(), [p_.vertices[:] for p_ in body.data.polygons])      # the body's own head, before it is cut away: what hair was fitted to
 w = np.load(wp, allow_pickle=True); u = np.load(os.path.join(td, 'uv.npz'))
 V = w['gnm_vertices_world'].astype(np.float64); F = w['gnm_faces']; vm = w['vertex_material']; keep = u['keep']; TUV = u['triangle_uvs']; TILE = u['tiles']
 ext = w['group_skin_exterior'].astype(bool); names = [str(n) for n in w['shape_names']]; arkit = [str(n) for n in w['arkit_names']]
@@ -492,6 +493,8 @@ for p in me.polygons:
     p.material_index = 0 if tile == 1001 else 1 if tile == 1002 else 2 if tile == 1004 else (6 if TG[f].all() else 3 if vm[f].min() == 4 else 4)
     for li in p.loop_indices:
         k = int(np.where(f == me.loops[li].vertex_index)[0][0]); uvl.data[li].uv = (float(TUV[ti, k, 0]), float(TUV[ti, k, 1])) if p.material_index < 3 else (float(shade_u[f[k]]), 0.5)
+# For --dump: every kept face's material and corner UVs, while the mesh still has every head vertex at its own index.
+DUMP_F = np.array([[me.loops[li].vertex_index for li in p.loop_indices] for p in me.polygons]); DUMP_M = np.array([p.material_index for p in me.polygons]); DUMP_UV = np.array([[uvl.data[li].uv[:] for li in p.loop_indices] for p in me.polygons])
 ob.shape_key_add(name='Basis', from_mix=False)
 for an in arkit:
     k = ob.shape_key_add(name=an, from_mix=False); k.value = 0.0; k.data.foreach_set('co', (V1 + OFF[an]).astype(np.float32).ravel())
@@ -530,6 +533,35 @@ json.dump([[round(float(V1[v][0]), 6), round(float(V1[v][2]), 6), round(float(-V
 rep['mouth']['inner_lip_vertices_facing_forward'] = len(inner_v)
 me.normals_split_custom_set_from_vertices(cn.tolist())
 ob.parent = rig; md = ob.modifiers.new('Armature', 'ARMATURE'); md.object = rig
+# ---- Hair and hats the body came wearing were fitted to the body's own head, which is gone. Each vertex is put the same
+# way out from the new head as it was from the old one: along a ray from the middle of the skull, as far beyond the new
+# surface as it was beyond the old, the two skulls matched by their size on each axis. The moves are then evened over the mesh.
+from mathutils.bvhtree import BVHTree
+def far_hit(tree, c, d, reach=0.45):
+    o_ = Vector(c); u = Vector(d).normalized(); best = None; gone = 0.0
+    while gone < reach:
+        hit = tree.ray_cast(o_ + u * (gone + 1e-4), u, reach - gone)
+        if hit[0] is None: break
+        gone += hit[3] + 1e-4; best = gone
+    return best
+rep['on_head'] = []
+for hob in [o_ for o_ in bpy.data.objects if o_.get('on_head')]:
+    hz = jt['Head'][2]; old = HEAD0[HEAD0[:, 2] > hz]; new = V1[V1[:, 2] > hz]
+    c0, h0 = (old.max(0) + old.min(0)) / 2, (old.max(0) - old.min(0)) / 2; c1, h1 = (new.max(0) + new.min(0)) / 2, (new.max(0) - new.min(0)) / 2; k = float(np.mean(h1 / h0))
+    t1 = BVHTree.FromPolygons(V1.tolist(), Fk.tolist()); hm = hob.data; P0 = np.array([v.co[:] for v in hm.vertices]); move = np.zeros_like(P0); missed = 0
+    for i, p_ in enumerate(P0):
+        d0 = p_ - c0; r = float(np.linalg.norm(d0)); d1 = d0 / h0 * h1; a = far_hit(TREE0, c0, d0); b = far_hit(t1, c1, d1)
+        if a is None or b is None: move[i] = c1 + d1 - p_; missed += 1
+        else: move[i] = c1 + d1 / np.linalg.norm(d1) * (b + (r - a) * k) - p_
+    nb = [[] for _ in P0]
+    for e in hm.edges: nb[e.vertices[0]].append(e.vertices[1]); nb[e.vertices[1]].append(e.vertices[0])
+    for _ in range(12): move = np.array([0.5 * move[i] + 0.5 * move[n_].mean(0) if n_ else move[i] for i, n_ in enumerate(nb)])
+    for v, m_ in zip(hm.vertices, move): v.co = Vector(P0[v.index] + m_)
+    hm.update(); rep['on_head'].append({'name': hob.name, 'vertices': len(P0), 'skull_size_ratio': [round(float(x), 3) for x in h1 / h0], 'rays_missed': missed, 'moved_mm_mean': round(float(np.linalg.norm(move, axis=1).mean()) * 1000, 1)})
+if '--dump' in a:      # the finished head as arrays, for building it onto another body (gnm_body_prepare.py)
+    full_n = np.zeros((len(V1), 3)); full_n[used] = cn
+    np.savez(a[a.index('--dump') + 1], V=V1, used=used, F=DUMP_F, MAT=DUMP_M, UV=DUMP_UV, normals=full_n, held=np.array(sorted(set(held_v)), int), shape_names=np.array(arkit), shape_offsets=np.array([OFF[an] for an in arkit], np.float32),
+             skin=skin_img.filepath_raw, tri_index=np.array(idx), materials=np.array([[m_.name, (next((n_.image.filepath_raw for n_ in m_.node_tree.nodes if n_.type == 'TEX_IMAGE' and n_.image), ''))] for m_ in me.materials]))
 bpy.ops.object.select_all(action='SELECT')
 bpy.ops.export_scene.gltf(filepath=dst, export_format='GLB', export_morph=True, export_morph_normal=True, export_animations=False, export_yup=True, export_skins=True,
                           export_image_format='JPEG', export_jpeg_quality=92, export_def_bones=False)
